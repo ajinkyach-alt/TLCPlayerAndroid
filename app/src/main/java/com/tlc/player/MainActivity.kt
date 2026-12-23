@@ -1,5 +1,6 @@
 package com.tlc.player
 
+import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -45,7 +46,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var nextEpisodeBtn: Button
     private var player: ExoPlayer? = null
 
-    private val firebaseUrl = "https://firestore.googleapis.com/v1/projects/tv-stream-40b76/databases/(default)/documents/stream/current"
+    private val baseFirestore = "https://firestore.googleapis.com/v1/projects/tv-stream-40b76/databases/(default)/documents"
+    private val firebaseUrl = "$baseFirestore/stream/current"
     private val defaultUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     private var currentUrl = ""
@@ -80,15 +82,11 @@ class MainActivity : AppCompatActivity() {
             setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
             controllerShowTimeoutMs = 3500
             setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
-                if (visibility == View.VISIBLE) {
-                    topBar.visibility = View.VISIBLE
-                } else {
-                    topBar.visibility = View.GONE
-                }
+                topBar.visibility = if (visibility == View.VISIBLE) View.VISIBLE else View.GONE
             })
         }
 
-        // 2. Floating Sleek Top Bar (Dark Purple Glass Style)
+        // 2. Floating Sleek Top Bar
         topBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#CC120F1C"))
@@ -100,12 +98,37 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(4, 0, 4, 10)
+        }
+
         titleText = TextView(this).apply {
             text = "TLC Stream Player"
             setTextColor(Color.WHITE)
             textSize = 15f
-            setPadding(4, 0, 4, 12)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+
+        val seriesBtnBg = GradientDrawable().apply {
+            setColor(Color.parseColor("#2A233B"))
+            cornerRadius = 16f
+            setStroke(2, Color.parseColor("#7C3AED"))
+        }
+
+        val seriesBtn = Button(this).apply {
+            text = "📺 Series"
+            background = seriesBtnBg
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            isAllCaps = false
+            setPadding(26, 8, 26, 8)
+            setOnClickListener { openSeriesPicker() }
+        }
+
+        headerRow.addView(titleText)
+        headerRow.addView(seriesBtn)
 
         val inputRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -155,10 +178,10 @@ class MainActivity : AppCompatActivity() {
 
         inputRow.addView(urlInput)
         inputRow.addView(loadBtn)
-        topBar.addView(titleText)
+        topBar.addView(headerRow)
         topBar.addView(inputRow)
 
-        // 3. Floating "Next Episode" Button (Bottom Right)
+        // 3. Floating Next Episode Button
         val nextBtnBg = GradientDrawable().apply {
             setColor(Color.parseColor("#E67C3AED"))
             cornerRadius = 24f
@@ -180,9 +203,7 @@ class MainActivity : AppCompatActivity() {
             ).apply {
                 setMargins(0, 0, 48, 180)
             }
-            setOnClickListener {
-                playNextEpisodeNow()
-            }
+            setOnClickListener { playNextEpisodeNow() }
         }
 
         rootFrame.addView(playerView)
@@ -195,14 +216,132 @@ class MainActivity : AppCompatActivity() {
         startProgressWatcher()
     }
 
+    // ---------------- FIRESTORE SERIES PICKER ----------------
+    private fun openSeriesPicker() {
+        Toast.makeText(this, "Loading Series...", Toast.LENGTH_SHORT).show()
+        thread {
+            try {
+                val conn = URL("$baseFirestore/series").openConnection() as HttpURLConnection
+                conn.connectTimeout = 5000
+                conn.readTimeout = 5000
+                val text = conn.inputStream.bufferedReader().readText()
+                conn.disconnect()
+
+                val docs = JSONObject(text).optJSONArray("documents")
+                val names = mutableListOf<String>()
+                val ids = mutableListOf<String>()
+                val seasonCounts = mutableListOf<Int>()
+
+                if (docs != null) {
+                    for (i in 0 until docs.length()) {
+                        val doc = docs.getJSONObject(i)
+                        val fields = doc.optJSONObject("fields") ?: continue
+                        val showId = fields.optJSONObject("show_id")?.optString("stringValue") ?: continue
+                        val title = fields.optJSONObject("title")?.optString("stringValue") ?: "Series $showId"
+                        val totalS = fields.optJSONObject("total_seasons")?.optString("integerValue")?.toIntOrNull() ?: 1
+                        names.add("$title ($totalS Seasons)")
+                        ids.add(showId)
+                        seasonCounts.add(totalS)
+                    }
+                }
+
+                runOnUiThread {
+                    if (names.isEmpty()) {
+                        Toast.makeText(this, "Firestore madhe ekahi series nahiye.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        AlertDialog.Builder(this)
+                            .setTitle("Select Series")
+                            .setItems(names.toTypedArray()) { _, which ->
+                                openSeasonPicker(ids[which], names[which].substringBefore(" ("), seasonCounts[which])
+                            }
+                            .show()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Series load error: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun openSeasonPicker(showId: String, title: String, totalSeasons: Int) {
+        val labels = (1..totalSeasons).map { "Season $it" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(labels) { _, which ->
+                openEpisodePicker(showId, title, which + 1)
+            }
+            .show()
+    }
+
+    private fun openEpisodePicker(showId: String, title: String, season: Int) {
+        Toast.makeText(this, "Loading Season $season...", Toast.LENGTH_SHORT).show()
+        thread {
+            try {
+                val url = "$baseFirestore/series/$showId/seasons/s$season/episodes?pageSize=100"
+                val conn = URL(url).openConnection() as HttpURLConnection
+                conn.connectTimeout = 5000
+                conn.readTimeout = 5000
+                val text = conn.inputStream.bufferedReader().readText()
+                conn.disconnect()
+
+                val docs = JSONObject(text).optJSONArray("documents")
+                data class EpItem(val num: Int, val label: String, val streamUrl: String, val pageUrl: String, val nextUrl: String)
+                val list = mutableListOf<EpItem>()
+
+                if (docs != null) {
+                    for (i in 0 until docs.length()) {
+                        val fields = docs.getJSONObject(i).optJSONObject("fields") ?: continue
+                        val epNum = fields.optJSONObject("episode")?.optString("integerValue")?.toIntOrNull() ?: (i + 1)
+                        val epTitle = fields.optJSONObject("title")?.optString("stringValue") ?: "S${season}E$epNum"
+                        val streamUrl = fields.optJSONObject("url")?.optString("stringValue") ?: ""
+                        val pageUrl = fields.optJSONObject("page_url")?.optString("stringValue") ?: ""
+                        val nextUrl = fields.optJSONObject("next_url")?.optString("stringValue")
+                            ?: fields.optJSONObject("next_page_url")?.optString("stringValue") ?: ""
+                        list.add(EpItem(epNum, epTitle, streamUrl, pageUrl, nextUrl))
+                    }
+                }
+                list.sortBy { it.num }
+
+                runOnUiThread {
+                    if (list.isEmpty()) {
+                        Toast.makeText(this, "Episodes sapadle nahit.", Toast.LENGTH_SHORT).show()
+                        return@runOnUiThread
+                    }
+                    val labels = list.map { if (it.streamUrl.isNotEmpty()) "${it.label} [Ready]" else it.label }.toTypedArray()
+                    AlertDialog.Builder(this)
+                        .setTitle("$title - Season $season")
+                        .setItems(labels) { _, which ->
+                            val ep = list[which]
+                            val playTarget = if (ep.streamUrl.isNotEmpty()) ep.streamUrl else ep.pageUrl
+                            urlInput.setText(playTarget)
+                            titleText.text = ep.label
+                            nextEpisodeUrl = ep.nextUrl
+                            if (ep.streamUrl.isNotEmpty()) {
+                                playStream(ep.streamUrl, "", "", defaultUa)
+                            } else {
+                                Toast.makeText(this, "Hi page URL aahe. PC extension ne play kara.", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                        .show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Episode load error: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    // ---------------- PLAYER CORE ----------------
     private fun initPlayer() {
         player = ExoPlayer.Builder(this).build().apply {
             addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(state: Int) {
                     if (state == Player.STATE_ENDED) {
-                        saveProgress(currentUrl, 0L) // Samplyavar reset kara
-                        val candidate = getNextEpisodeCandidate()
-                        if (candidate.isNotEmpty()) {
+                        saveProgress(currentUrl, 0L)
+                        if (getNextEpisodeCandidate().isNotEmpty()) {
                             playNextEpisodeNow()
                         }
                     }
@@ -273,10 +412,7 @@ class MainActivity : AppCompatActivity() {
                         val pos = p.currentPosition
                         val dur = p.duration
                         if (dur > 0) {
-                            // Dar 3 second ni progress save kara
                             saveProgress(currentUrl, pos)
-
-                            // Episode sampaychya 30 second aadhi Next Episode button dakhva
                             val remaining = dur - pos
                             if (remaining in 1000L..30000L && !isNextPromptShown && getNextEpisodeCandidate().isNotEmpty()) {
                                 showNextEpisodePrompt()
@@ -299,7 +435,6 @@ class MainActivity : AppCompatActivity() {
                 val sec = (millisUntilFinished / 1000) + 1
                 nextEpisodeBtn.text = "⏭ Next Episode (${sec}s)"
             }
-
             override fun onFinish() {
                 playNextEpisodeNow()
             }
@@ -318,7 +453,7 @@ class MainActivity : AppCompatActivity() {
         cancelNextPrompt()
         urlInput.setText(nextUrl)
         titleText.text = "Next Episode"
-        nextEpisodeUrl = "" // Reset for the following episode
+        nextEpisodeUrl = ""
         playStream(nextUrl, currentReferer, currentOrigin, currentUa)
     }
 
@@ -327,7 +462,6 @@ class MainActivity : AppCompatActivity() {
         return guessNextEpisodeUrl(currentUrl)
     }
 
-    // URL madhe E01/ep1/episode=1 asel tar automatic next number banvato
     private fun guessNextEpisodeUrl(url: String): String {
         val pattern = Pattern.compile("(?i)(episode[=_-]?|ep[=_-]?|e)(\\d{1,3})")
         val matcher = pattern.matcher(url)
