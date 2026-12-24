@@ -111,6 +111,17 @@ class MainActivity : AppCompatActivity() {
             setPadding(4, 0, 4, 10)
         }
 
+        val backBtn = Button(this).apply {
+            text = "←"
+            setTextColor(Color.WHITE)
+            textSize = 20f
+            background = null
+            setPadding(12, 0, 24, 0)
+            minWidth = 0
+            minimumWidth = 0
+            setOnClickListener { openCurrentList() }
+        }
+
         titleText = TextView(this).apply {
             text = "TLC Stream Player"
             setTextColor(Color.WHITE)
@@ -118,6 +129,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
+        headerRow.addView(backBtn)
         headerRow.addView(titleText)
         topBar.addView(headerRow)
 
