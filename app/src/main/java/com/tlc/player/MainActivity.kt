@@ -17,7 +17,6 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -43,7 +42,9 @@ import kotlin.concurrent.thread
 class MainActivity : AppCompatActivity() {
 
     private lateinit var playerView: PlayerView
-    private lateinit var urlInput: EditText
+    private var currentDialog: AlertDialog? = null
+    private var lastShow: Triple<String, String, Int>? = null
+    private var lastSeason = 0
     private lateinit var topBar: LinearLayout
     private lateinit var titleText: TextView
     private lateinit var nextEpisodeBtn: Button
@@ -58,7 +59,7 @@ class MainActivity : AppCompatActivity() {
     private var currentOrigin = ""
     private var currentUa = defaultUa
     private var nextEpisodeUrl = ""
-    private var lastFirebaseUrl = ""
+    private var lastFirebaseUrl: String? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private var isPolling = true
@@ -117,88 +118,24 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        val seriesBtnBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#2A233B"))
-            cornerRadius = 16f
-            setStroke(2, Color.parseColor("#7C3AED"))
-        }
-
-        val seriesBtn = Button(this).apply {
-            text = "📺 Series"
-            background = seriesBtnBg
-            setTextColor(Color.WHITE)
-            textSize = 12f
-            isAllCaps = false
-            setPadding(26, 8, 26, 8)
-            setOnClickListener { openSeriesPicker() }
-        }
-
         headerRow.addView(titleText)
-        headerRow.addView(seriesBtn)
-
-        val inputRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val inputBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#9909070E"))
-            cornerRadius = 18f
-            setStroke(2, Color.parseColor("#3B2B63"))
-        }
-
-        urlInput = EditText(this).apply {
-            hint = "Stream URL paste kara..."
-            setHintTextColor(Color.parseColor("#A1A1AA"))
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            background = inputBg
-            setPadding(28, 18, 28, 18)
-            isSingleLine = true
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(0, 0, 14, 0)
-            }
-        }
-
-        val btnBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#7C3AED"))
-            cornerRadius = 18f
-        }
-
-        val loadBtn = Button(this).apply {
-            text = "▶ Play"
-            background = btnBg
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            isAllCaps = false
-            setPadding(34, 14, 34, 14)
-            setOnClickListener {
-                val url = urlInput.text.toString().trim()
-                if (url.isNotEmpty()) {
-                    nextEpisodeUrl = ""
-                    queueIndex = -1
-                    titleText.text = "Playing Stream"
-                    playStream(url, "", "", defaultUa)
-                }
-            }
-        }
-
-        inputRow.addView(urlInput)
-        inputRow.addView(loadBtn)
         topBar.addView(headerRow)
-        topBar.addView(inputRow)
 
         // 3. Floating Next Episode Button
         val nextBtnBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#E67C3AED"))
-            cornerRadius = 24f
-            setStroke(2, Color.parseColor("#A78BFA"))
+            setColor(Color.parseColor("#EDEDED"))
+            cornerRadius = 100f
         }
 
         nextEpisodeBtn = Button(this).apply {
-            text = "⏭ Next Episode"
+            text = "Next Episode  ⏭"
             background = nextBtnBg
-            setTextColor(Color.WHITE)
+            isFocusable = true
+            setOnFocusChangeListener { v, f ->
+                v.scaleX = if (f) 1.12f else 1f
+                v.scaleY = if (f) 1.12f else 1f
+            }
+            setTextColor(Color.BLACK)
             textSize = 14f
             isAllCaps = false
             setPadding(40, 22, 40, 22)
@@ -221,6 +158,7 @@ class MainActivity : AppCompatActivity() {
         initPlayer()
         startFirebasePolling()
         startProgressWatcher()
+        openSeriesPicker()
     }
 
     // ---------------- FIRESTORE SERIES PICKER ----------------
@@ -256,30 +194,46 @@ class MainActivity : AppCompatActivity() {
                     if (names.isEmpty()) {
                         Toast.makeText(this, "Firestore madhe ekahi series nahiye.", Toast.LENGTH_SHORT).show()
                     } else {
-                        AlertDialog.Builder(this)
-                            .setTitle("Select Series")
-                            .setItems(names.toTypedArray()) { _, which ->
-                                openSeasonPicker(ids[which], names[which].substringBefore(" ("), seasonCounts[which])
-                            }
-                            .show()
+                        showList("Select Series", names.toTypedArray(), 0, { goBackFromSeries() }) { which ->
+                            openSeasonPicker(ids[which], names[which].substringBefore(" ("), seasonCounts[which])
+                        }
                     }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    Toast.makeText(this, "Series load error: ${e.message}", Toast.LENGTH_SHORT).show()
+                    showList("Internet check kara", arrayOf("Retry"), 0, { goBackFromSeries() }) { openSeriesPicker() }
                 }
             }
         }
     }
 
-    private fun openSeasonPicker(showId: String, title: String, totalSeasons: Int) {
-        val labels = (1..totalSeasons).map { "Season $it" }.toTypedArray()
-        AlertDialog.Builder(this)
+    private fun showList(title: String, labels: Array<String>, checked: Int, onBack: () -> Unit, onPick: (Int) -> Unit) {
+        currentDialog?.dismiss()
+        val dialog = AlertDialog.Builder(this)
             .setTitle(title)
-            .setItems(labels) { _, which ->
-                openEpisodePicker(showId, title, which + 1)
-            }
-            .show()
+            .setItems(labels) { _, which -> onPick(which) }
+            .setOnCancelListener { onBack() }
+            .create()
+        dialog.show()
+        dialog.listView.apply {
+            selector = GradientDrawable().apply { setColor(Color.parseColor("#887C3AED")) }
+            isDrawSelectorOnTop = true
+            requestFocus()
+            setSelection(checked)
+        }
+        currentDialog = dialog
+    }
+
+    private fun goBackFromSeries() {
+        if (currentUrl.isEmpty()) finish()
+    }
+
+    private fun openSeasonPicker(showId: String, title: String, totalSeasons: Int) {
+        lastShow = Triple(showId, title, totalSeasons)
+        val labels = (1..totalSeasons).map { "Season $it" }.toTypedArray()
+        showList(title, labels, 0, { openSeriesPicker() }) { which ->
+            openEpisodePicker(showId, title, which + 1)
+        }
     }
 
     private fun openEpisodePicker(showId: String, title: String, season: Int) {
@@ -317,27 +271,27 @@ class MainActivity : AppCompatActivity() {
                         return@runOnUiThread
                     }
                     val labels = list.map { if (it.streamUrl.isNotEmpty()) "${it.label} [Ready]" else it.label }.toTypedArray()
-                    AlertDialog.Builder(this)
-                        .setTitle("$title - Season $season")
-                        .setItems(labels) { _, which ->
-                            val ep = list[which]
-                            val playTarget = if (ep.streamUrl.isNotEmpty()) ep.streamUrl else ep.pageUrl
-                            urlInput.setText(playTarget)
+                    lastSeason = season
+                    val playing = list.indexOfFirst { it.streamUrl == currentUrl }.coerceAtLeast(0)
+                    val back = { openSeasonPicker(showId, title, lastShow?.third ?: season) }
+                    showList("$title - Season $season", labels, playing, back) { which ->
+                        val ep = list[which]
+                        if (ep.streamUrl.isEmpty()) {
+                            Toast.makeText(this, "Ha episode ajun ready nahi", Toast.LENGTH_LONG).show()
+                            openEpisodePicker(showId, title, season)
+                        } else {
                             titleText.text = ep.label
                             nextEpisodeUrl = ep.nextUrl
                             episodeQueue = list.map { it.label to it.streamUrl }
                             queueIndex = which
-                            if (ep.streamUrl.isNotEmpty()) {
-                                playStream(ep.streamUrl, "", "", defaultUa)
-                            } else {
-                                Toast.makeText(this, "Hi page URL aahe. PC extension ne play kara.", Toast.LENGTH_LONG).show()
-                            }
+                            playStream(ep.streamUrl, "", "", defaultUa)
                         }
-                        .show()
+                    }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    Toast.makeText(this, "Episode load error: ${e.message}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Episode load error", Toast.LENGTH_SHORT).show()
+                    openSeasonPicker(showId, title, lastShow?.third ?: season)
                 }
             }
         }
@@ -352,6 +306,8 @@ class MainActivity : AppCompatActivity() {
                         saveProgress(currentUrl, 0L)
                         if (getNextEpisodeCandidate().isNotEmpty()) {
                             playNextEpisodeNow()
+                        } else if (hasNext()) {
+                            showNextEpisodePrompt()
                         }
                     }
                 }
@@ -479,7 +435,7 @@ class MainActivity : AppCompatActivity() {
                         if (dur > 0) {
                             saveProgress(currentUrl, pos)
                             val remaining = dur - pos
-                            if (remaining <= 30000L && getNextEpisodeCandidate().isNotEmpty()) {
+                            if (remaining <= 30000L && hasNext()) {
                                 showNextEpisodePrompt()
                             } else {
                                 cancelNextPrompt()
@@ -494,19 +450,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showNextEpisodePrompt() {
-        isNextPromptShown = true
         nextEpisodeBtn.visibility = View.VISIBLE
+        if (!isNextPromptShown) {
+            playerView.hideController()
+            nextEpisodeBtn.requestFocus()
+        }
+        isNextPromptShown = true
     }
 
     private fun cancelNextPrompt() {
         isNextPromptShown = false
         nextEpisodeBtn.visibility = View.GONE
+        playerView.requestFocus()
     }
 
     private fun playNextEpisodeNow() {
         val nextUrl = getNextEpisodeCandidate()
         if (nextUrl.isEmpty()) {
-            Toast.makeText(this, "Next episode ready nahi", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Next episode ready nahi, list madhun nivda", Toast.LENGTH_LONG).show()
+            openCurrentList()
             return
         }
         cancelNextPrompt()
@@ -516,9 +478,16 @@ class MainActivity : AppCompatActivity() {
         } else {
             titleText.text = "Next Episode"
         }
-        urlInput.setText(nextUrl)
         nextEpisodeUrl = ""
         playStream(nextUrl, currentReferer, currentOrigin, currentUa)
+    }
+
+    private fun hasNext() = queueIndex >= 0 || getNextEpisodeCandidate().isNotEmpty()
+
+    private fun openCurrentList() {
+        val show = lastShow
+        if (show != null && lastSeason > 0) openEpisodePicker(show.first, show.second, lastSeason)
+        else openSeriesPicker()
     }
 
     private fun getNextEpisodeCandidate(): String {
@@ -588,10 +557,11 @@ class MainActivity : AppCompatActivity() {
                                 val origin = fields.optJSONObject("origin")?.optString("stringValue", "")?.trim() ?: ""
                                 val ua = fields.optJSONObject("ua")?.optString("stringValue", "")?.trim() ?: ""
 
+                                if (lastFirebaseUrl == null) lastFirebaseUrl = url
                                 if (url.isNotEmpty() && url != lastFirebaseUrl) {
                                     lastFirebaseUrl = url
                                     runOnUiThread {
-                                        urlInput.setText(url)
+                                        currentDialog?.dismiss()
                                         if (title.isNotEmpty()) titleText.text = title
                                         queueIndex = -1
                                         nextEpisodeUrl = nextUrl
@@ -610,8 +580,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_MENU || (keyCode == KeyEvent.KEYCODE_BACK && topBar.visibility == View.GONE)) {
-            topBar.visibility = View.VISIBLE
+        if (keyCode == KeyEvent.KEYCODE_MENU) {
+            openSeriesPicker()
+            return true
+        }
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            if (playerView.isControllerFullyVisible) playerView.hideController() else openCurrentList()
             return true
         }
         return super.onKeyDown(keyCode, event)
