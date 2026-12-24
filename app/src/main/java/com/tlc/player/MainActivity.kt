@@ -1,12 +1,15 @@
 package com.tlc.player
 
 import android.app.AlertDialog
+import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.TrackSelectionDialogBuilder
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
-import android.os.CountDownTimer
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -60,7 +63,10 @@ class MainActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var isPolling = true
     private var isNextPromptShown = false
-    private var nextTimer: CountDownTimer? = null
+    // Current season chi list: (title, stream URL)
+    private var episodeQueue: List<Pair<String, String>> = emptyList()
+    private var queueIndex = -1
+    private var isZoomed = false
 
     private val prefs by lazy { getSharedPreferences("tlc_resume_prefs", Context.MODE_PRIVATE) }
 
@@ -170,6 +176,7 @@ class MainActivity : AppCompatActivity() {
                 val url = urlInput.text.toString().trim()
                 if (url.isNotEmpty()) {
                     nextEpisodeUrl = ""
+                    queueIndex = -1
                     titleText.text = "Playing Stream"
                     playStream(url, "", "", defaultUa)
                 }
@@ -318,6 +325,8 @@ class MainActivity : AppCompatActivity() {
                             urlInput.setText(playTarget)
                             titleText.text = ep.label
                             nextEpisodeUrl = ep.nextUrl
+                            episodeQueue = list.map { it.label to it.streamUrl }
+                            queueIndex = which
                             if (ep.streamUrl.isNotEmpty()) {
                                 playStream(ep.streamUrl, "", "", defaultUa)
                             } else {
@@ -348,12 +357,68 @@ class MainActivity : AppCompatActivity() {
                 }
             })
         }
-        playerView.player = player
+        playerView.player = NextAwarePlayer(player!!)
+
+        // Full screen button (settings icon chya bajula): Fit <-> Zoom
+        playerView.setFullscreenButtonClickListener { zoom ->
+            isZoomed = zoom
+            playerView.resizeMode = if (isZoomed) AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    else AspectRatioFrameLayout.RESIZE_MODE_FIT
+            hideSystemUI()
+        }
+
+        // Settings icon: aplaa menu
+        playerView.findViewById<View>(androidx.media3.ui.R.id.exo_settings)
+            ?.setOnClickListener { openSettingsMenu() }
+    }
+
+    // Next button nehmi enabled thevnyasathi
+    private inner class NextAwarePlayer(p: Player) : ForwardingPlayer(p) {
+        override fun getAvailableCommands(): Player.Commands =
+            super.getAvailableCommands().buildUpon().add(Player.COMMAND_SEEK_TO_NEXT).build()
+
+        override fun isCommandAvailable(command: Int): Boolean =
+            command == Player.COMMAND_SEEK_TO_NEXT || super.isCommandAvailable(command)
+
+        override fun seekToNext() = playNextEpisodeNow()
+    }
+
+    private fun openSettingsMenu() {
+        val items = arrayOf("Video Quality", "Audio Language", "Playback Speed")
+        AlertDialog.Builder(this)
+            .setTitle("Settings")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> showTracks("Video Quality", C.TRACK_TYPE_VIDEO)
+                    1 -> showTracks("Audio Language", C.TRACK_TYPE_AUDIO)
+                    else -> showSpeeds()
+                }
+            }
+            .show()
+    }
+
+    private fun showTracks(title: String, type: Int) {
+        val p = player ?: return
+        if (p.currentTracks.groups.none { it.type == type }) {
+            Toast.makeText(this, "$title options available nahit", Toast.LENGTH_SHORT).show()
+            return
+        }
+        TrackSelectionDialogBuilder(this, title, p, type).build().show()
+    }
+
+    private fun showSpeeds() {
+        val speeds = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+        AlertDialog.Builder(this)
+            .setTitle("Playback Speed")
+            .setItems(speeds.map { "${it}x" }.toTypedArray()) { _, i ->
+                player?.setPlaybackSpeed(speeds[i])
+            }
+            .show()
     }
 
     private fun playStream(url: String, referer: String, origin: String, ua: String) {
         cancelNextPrompt()
-        if (currentUrl.isNotEmpty() && currentUrl != url) {
+        if (currentUrl.isNotEmpty() && currentUrl != url && player?.playbackState != Player.STATE_ENDED) {
             player?.let { saveProgress(currentUrl, it.currentPosition) }
         }
 
@@ -414,13 +479,15 @@ class MainActivity : AppCompatActivity() {
                         if (dur > 0) {
                             saveProgress(currentUrl, pos)
                             val remaining = dur - pos
-                            if (remaining in 1000L..30000L && !isNextPromptShown && getNextEpisodeCandidate().isNotEmpty()) {
+                            if (remaining <= 30000L && getNextEpisodeCandidate().isNotEmpty()) {
                                 showNextEpisodePrompt()
+                            } else {
+                                cancelNextPrompt()
                             }
                         }
                     }
                 }
-                handler.postDelayed(this, 3000)
+                handler.postDelayed(this, 1000)
             }
         }
         handler.post(watcher)
@@ -429,36 +496,34 @@ class MainActivity : AppCompatActivity() {
     private fun showNextEpisodePrompt() {
         isNextPromptShown = true
         nextEpisodeBtn.visibility = View.VISIBLE
-        nextTimer?.cancel()
-        nextTimer = object : CountDownTimer(10000, 1000) {
-            override fun onTick(millisUntilFinished: Long) {
-                val sec = (millisUntilFinished / 1000) + 1
-                nextEpisodeBtn.text = "⏭ Next Episode (${sec}s)"
-            }
-            override fun onFinish() {
-                playNextEpisodeNow()
-            }
-        }.start()
     }
 
     private fun cancelNextPrompt() {
         isNextPromptShown = false
-        nextTimer?.cancel()
         nextEpisodeBtn.visibility = View.GONE
     }
 
     private fun playNextEpisodeNow() {
         val nextUrl = getNextEpisodeCandidate()
-        if (nextUrl.isEmpty()) return
+        if (nextUrl.isEmpty()) {
+            Toast.makeText(this, "Next episode ready nahi", Toast.LENGTH_SHORT).show()
+            return
+        }
         cancelNextPrompt()
+        if (queueIndex >= 0) {
+            queueIndex++
+            titleText.text = episodeQueue[queueIndex].first
+        } else {
+            titleText.text = "Next Episode"
+        }
         urlInput.setText(nextUrl)
-        titleText.text = "Next Episode"
         nextEpisodeUrl = ""
         playStream(nextUrl, currentReferer, currentOrigin, currentUa)
     }
 
     private fun getNextEpisodeCandidate(): String {
-        if (nextEpisodeUrl.isNotEmpty()) return nextEpisodeUrl
+        if (queueIndex >= 0) return episodeQueue.getOrNull(queueIndex + 1)?.second ?: ""
+        if (nextEpisodeUrl.isNotEmpty() && !nextEpisodeUrl.contains("/watch/")) return nextEpisodeUrl
         return guessNextEpisodeUrl(currentUrl)
     }
 
@@ -528,6 +593,7 @@ class MainActivity : AppCompatActivity() {
                                     runOnUiThread {
                                         urlInput.setText(url)
                                         if (title.isNotEmpty()) titleText.text = title
+                                        queueIndex = -1
                                         nextEpisodeUrl = nextUrl
                                         playStream(url, referer, origin, ua)
                                     }
