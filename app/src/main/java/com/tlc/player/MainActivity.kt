@@ -237,8 +237,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun goBackFromSeries() {
-        if (currentUrl.isEmpty()) finish()
-    }
+    finish()
+}
 
     private fun openSeasonPicker(showId: String, title: String, totalSeasons: Int) {
         lastShow = Triple(showId, title, totalSeasons)
