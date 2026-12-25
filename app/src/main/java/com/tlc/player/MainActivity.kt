@@ -375,12 +375,14 @@ class MainActivity : AppCompatActivity() {
                 v.isFocusable = true
                 v.isFocusableInTouchMode = false
                 v.setOnFocusChangeListener { view, hasFocus ->
-                    view.scaleX = if (hasFocus) 1.2f else 1f
-                    view.scaleY = if (hasFocus) 1.2f else 1f
+                    // Scale hataya taaki icons phate/blur na hon
+                    view.scaleX = 1f
+                    view.scaleY = 1f
                     view.background = if (hasFocus) {
                         GradientDrawable().apply {
-                            setColor(Color.parseColor("#887C3AED"))
-                            cornerRadius = 100f
+                            shape = GradientDrawable.OVAL
+                            setColor(Color.parseColor("#557C3AED"))
+                            setStroke(3, Color.parseColor("#A78BFA"))
                         }
                     } else null
                 }
@@ -392,22 +394,19 @@ class MainActivity : AppCompatActivity() {
 
         for (i in visibleViews.indices) {
             val v = visibleViews[i]
-            // Left / Right: seedha order mein move ho
             v.nextFocusLeftId = if (i > 0) visibleViews[i - 1].id else v.id
             v.nextFocusRightId = if (i < visibleViews.lastIndex) visibleViews[i + 1].id else v.id
 
-            // Up / Down: agar button Settings nahi hai, to auto Settings pe jump mat hone do
             if (v.id != settingsId) {
                 v.nextFocusUpId = playPauseId
                 v.nextFocusDownId = v.id
             } else {
-                // Settings pe aane ke baad Left dabao to wapas Play/Pause pe jao
                 v.nextFocusLeftId = playPauseId
                 v.nextFocusUpId = playPauseId
                 v.nextFocusDownId = v.id
             }
         }
-
+    } // <-- YE CLOSING BRACE MISSING THA (initPlayer yahan band hota hai)
     // Next button nehmi enabled thevnyasathi
     private inner class NextAwarePlayer(p: Player) : ForwardingPlayer(p) {
         override fun getAvailableCommands(): Player.Commands =
