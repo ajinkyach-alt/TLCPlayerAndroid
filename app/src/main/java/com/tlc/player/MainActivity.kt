@@ -396,8 +396,17 @@ class MainActivity : AppCompatActivity() {
             v.nextFocusLeftId = if (i > 0) visibleViews[i - 1].id else v.id
             v.nextFocusRightId = if (i < visibleViews.lastIndex) visibleViews[i + 1].id else v.id
 
-            v.nextFocusUpId = playPauseId
+            v.nextFocusUpId = androidx.media3.ui.R.id.exo_progress
             v.nextFocusDownId = v.id
+        }
+
+        // Seek bar: Up ne ya, Left/Right ne 10s seek, Down ne parat Play/Pause
+        playerView.findViewById<androidx.media3.ui.DefaultTimeBar>(androidx.media3.ui.R.id.exo_progress)?.apply {
+            isFocusable = true
+            setKeyTimeIncrement(10000L)
+            nextFocusDownId = playPauseId
+            nextFocusUpId = id
+            setOnFocusChangeListener { v, f -> v.scaleY = if (f) 1.8f else 1f }
         }
     } // <-- YE CLOSING BRACE MISSING THA (initPlayer yahan band hota hai)
     // Next button nehmi enabled thevnyasathi
@@ -651,6 +660,17 @@ class MainActivity : AppCompatActivity() {
             }
         }
         handler.post(runnable)
+    }
+
+    // Controls laplele astana Left/Right seedha seek karel
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val isSeekKey = event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+            event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+        if (isSeekKey && event.action == KeyEvent.ACTION_DOWN &&
+            !playerView.isControllerFullyVisible && !nextEpisodeBtn.hasFocus()) {
+            return onKeyDown(event.keyCode, event)
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
