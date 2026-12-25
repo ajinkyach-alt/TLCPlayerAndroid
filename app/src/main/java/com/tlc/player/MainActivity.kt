@@ -43,9 +43,12 @@ import kotlin.concurrent.thread
 class MainActivity : AppCompatActivity() {
 
     private lateinit var playerView: PlayerView
+    private lateinit var rootFrame: FrameLayout
     private var currentDialog: AlertDialog? = null
     private var lastShow: Triple<String, String, Int>? = null
     private var lastSeason = 0
+    private var homeView: View? = null
+    private var isMovie = false
     private lateinit var topBar: LinearLayout
     private lateinit var titleText: TextView
     private lateinit var nextEpisodeBtn: Button
@@ -79,7 +82,7 @@ class MainActivity : AppCompatActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemUI()
 
-        val rootFrame = FrameLayout(this).apply {
+        rootFrame = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#0D0B14"))
         }
 
@@ -127,7 +130,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(12, 0, 24, 0)
             minWidth = 0
             minimumWidth = 0
-            setOnClickListener { openCurrentList() }
+            setOnClickListener { showHome() }
         }
 
         titleText = TextView(this).apply {
@@ -178,53 +181,140 @@ class MainActivity : AppCompatActivity() {
         initPlayer()
         startFirebasePolling()
         startProgressWatcher()
-        openSeriesPicker()
+        showHome()
     }
 
     // ---------------- FIRESTORE SERIES PICKER ----------------
-    private fun openSeriesPicker() {
-        Toast.makeText(this, "Loading Series...", Toast.LENGTH_SHORT).show()
+    // ---------------- HOME SCREEN (TILES) ----------------
+    private data class Tile(val id: String, val title: String, val sub: String, var poster: String,
+                            val seasons: Int, val movieUrl: String)
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun label(t: String, size: Float, color: Int = Color.WHITE) = TextView(this).apply {
+        text = t; textSize = size; setTextColor(color); maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
+
+    private fun showHome() {
+        currentDialog?.dismiss()
+        player?.let { saveProgress(currentUrl, if (it.playbackState == Player.STATE_ENDED) 0L else it.currentPosition) }
+        currentUrl = ""
+        queueIndex = -1
+        isMovie = false
+        player?.stop()
+        cancelNextPrompt()
+        playerView.hideController()
+        playerView.visibility = View.GONE
+        topBar.visibility = View.GONE
+        homeView?.let { rootFrame.removeView(it) }
+
+        val row = android.widget.LinearLayout(this).apply { clipChildren = false; setPadding(dp(32), dp(16), dp(32), dp(16)) }
+        val status = label("Loading...", 16f, Color.LTGRAY)
+        val home = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.BLACK)
+            addView(label("Web Series & Movies", 24f).apply { setPadding(dp(40), 0, 0, dp(8)) })
+            addView(status.apply { setPadding(dp(40), 0, 0, 0) })
+            addView(android.widget.HorizontalScrollView(this@MainActivity).apply { clipChildren = false; addView(row) })
+        }
+        homeView = home
+        rootFrame.addView(home, android.widget.FrameLayout.LayoutParams(-1, -1))
+
         thread {
             try {
-                val conn = URL("$baseFirestore/series").openConnection() as HttpURLConnection
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
-                val text = conn.inputStream.bufferedReader().readText()
-                conn.disconnect()
-
-                val docs = JSONObject(text).optJSONArray("documents")
-                val names = mutableListOf<String>()
-                val ids = mutableListOf<String>()
-                val seasonCounts = mutableListOf<Int>()
-
-                if (docs != null) {
-                    for (i in 0 until docs.length()) {
-                        val doc = docs.getJSONObject(i)
-                        val fields = doc.optJSONObject("fields") ?: continue
-                        val showId = fields.optJSONObject("show_id")?.optString("stringValue") ?: continue
-                        val title = fields.optJSONObject("title_mr")?.optString("stringValue")?.takeIf { it.isNotBlank() }     ?: fields.optJSONObject("title_hi")?.optString("stringValue")?.takeIf { it.isNotBlank() }     ?: fields.optJSONObject("title")?.optString("stringValue")     ?: "Series $showId"
-                        val totalS = fields.optJSONObject("total_seasons")?.optString("integerValue")?.toIntOrNull() ?: 1
-                        names.add("$title ($totalS Seasons)")
-                        ids.add(showId)
-                        seasonCounts.add(totalS)
-                    }
+                val tiles = readDocs("series").map { (id, f) ->
+                    val n = f.optJSONObject("total_seasons")?.optString("integerValue")?.toIntOrNull() ?: 1
+                    Tile(f.str("show_id").ifEmpty { id }, f.str("title").ifEmpty { "Series $id" },
+                        "Series · $n Seasons", f.str("poster"), n, "")
+                } + (try { readDocs("movies") } catch (e: Exception) { emptyList() }).map { (id, f) ->
+                    Tile(id, f.str("title").ifEmpty { "Movie" }, "Movie", f.str("poster"), 0, f.str("url"))
                 }
-
                 runOnUiThread {
-                    if (names.isEmpty()) {
-                        Toast.makeText(this, "Firestore madhe ekahi series nahiye.", Toast.LENGTH_SHORT).show()
-                    } else {
-                        showList("Select Series", names.toTypedArray(), 0, { goBackFromSeries() }) { which ->
-                            openSeasonPicker(ids[which], names[which].substringBefore(" ("), seasonCounts[which])
-                        }
-                    }
+                    if (homeView !== home) return@runOnUiThread
+                    status.text = if (tiles.isEmpty()) "Ajun kahi add kelele nahi" else ""
+                    tiles.forEach { row.addView(makeTile(it)) }
+                    row.getChildAt(0)?.requestFocus()
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    showList("Internet check kara", arrayOf("Retry"), 0, { goBackFromSeries() }) { openSeriesPicker() }
+                    status.text = "Internet check kara, ani OK daba"
+                    status.isFocusable = true
+                    status.requestFocus()
+                    status.setOnClickListener { showHome() }
                 }
             }
         }
+    }
+
+    private fun JSONObject.str(key: String) = optJSONObject(key)?.optString("stringValue") ?: ""
+
+    private fun readDocs(collection: String): List<Pair<String, JSONObject>> {
+        val conn = URL("$baseFirestore/$collection").openConnection() as HttpURLConnection
+        conn.connectTimeout = 5000
+        conn.readTimeout = 5000
+        val docs = JSONObject(conn.inputStream.bufferedReader().readText()).optJSONArray("documents")
+            ?: return emptyList()
+        return (0 until docs.length()).mapNotNull { i ->
+            val d = docs.getJSONObject(i)
+            d.optJSONObject("fields")?.let { d.optString("name").substringAfterLast('/') to it }
+        }
+    }
+
+    private fun makeTile(tile: Tile): View {
+        val image = android.widget.ImageView(this).apply {
+            scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+            setBackgroundColor(Color.parseColor("#22222A"))
+        }
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            isFocusable = true
+            isClickable = true
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            addView(image, dp(150), dp(225))
+            addView(label(tile.title, 15f), dp(150), -2)
+            addView(label(tile.sub, 12f, Color.GRAY))
+            setOnFocusChangeListener { v, f ->
+                v.scaleX = if (f) 1.1f else 1f
+                v.scaleY = v.scaleX
+                v.setBackgroundColor(if (f) Color.parseColor("#7C3AED") else Color.TRANSPARENT)
+            }
+            setOnClickListener { playTile(tile) }
+            // OK dabun dharla tar season / episode list
+            setOnLongClickListener {
+                if (tile.seasons > 0) openSeasonPicker(tile.id, tile.title, tile.seasons)
+                true
+            }
+        }
+        box.layoutParams = android.widget.LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(16) }
+        thread {
+            try {
+                if (tile.poster.isEmpty() && tile.seasons > 0) {
+                    val q = Uri.encode(tile.title)
+                    tile.poster = JSONObject(URL("https://api.tvmaze.com/singlesearch/shows?q=$q").readText())
+                        .optJSONObject("image")?.optString("medium") ?: ""
+                }
+                val bmp = URL(tile.poster).openStream().use { android.graphics.BitmapFactory.decodeStream(it) }
+                runOnUiThread { image.setImageBitmap(bmp) }
+            } catch (e: Exception) { }
+        }
+        return box
+    }
+
+    private fun playTile(tile: Tile) {
+        if (tile.seasons == 0) {
+            if (tile.movieUrl.isEmpty()) return
+            isMovie = true
+            queueIndex = -1
+            nextEpisodeUrl = ""
+            titleText.text = tile.title
+            playStream(tile.movieUrl, "", "", defaultUa)
+            return
+        }
+        lastShow = Triple(tile.id, tile.title, tile.seasons)
+        val last = prefs.getString("last_${tile.id}", null)?.split(",")
+        openEpisodePicker(tile.id, tile.title, last?.get(0)?.toInt() ?: 1, last?.get(1)?.toInt() ?: 0)
     }
 
     private fun showList(title: String, labels: Array<String>, checked: Int, onBack: () -> Unit, onPick: (Int) -> Unit) {
@@ -244,19 +334,15 @@ class MainActivity : AppCompatActivity() {
         currentDialog = dialog
     }
 
-    private fun goBackFromSeries() {
-    finish()
-}
-
     private fun openSeasonPicker(showId: String, title: String, totalSeasons: Int) {
         lastShow = Triple(showId, title, totalSeasons)
         val labels = (1..totalSeasons).map { "Season $it" }.toTypedArray()
-        showList(title, labels, 0, { openSeriesPicker() }) { which ->
+        showList(title, labels, 0, { showHome() }) { which ->
             openEpisodePicker(showId, title, which + 1)
         }
     }
 
-    private fun openEpisodePicker(showId: String, title: String, season: Int) {
+    private fun openEpisodePicker(showId: String, title: String, season: Int, autoIndex: Int = -1) {
         Toast.makeText(this, "Loading Season $season...", Toast.LENGTH_SHORT).show()
         thread {
             try {
@@ -294,7 +380,7 @@ class MainActivity : AppCompatActivity() {
                     lastSeason = season
                     val playing = list.indexOfFirst { it.streamUrl == currentUrl }.coerceAtLeast(0)
                     val back = { openSeasonPicker(showId, title, lastShow?.third ?: season) }
-                    showList("$title - Season $season", labels, playing, back) { which ->
+                    val pick: (Int) -> Unit = { which ->
                         val ep = list[which]
                         if (ep.streamUrl.isEmpty()) {
                             Toast.makeText(this, "Ha episode ajun ready nahi", Toast.LENGTH_LONG).show()
@@ -304,9 +390,12 @@ class MainActivity : AppCompatActivity() {
                             nextEpisodeUrl = ep.nextUrl
                             episodeQueue = list.map { it.label to it.streamUrl }
                             queueIndex = which
+                            isMovie = false
                             playStream(ep.streamUrl, "", "", defaultUa)
                         }
                     }
+                    if (autoIndex in list.indices) pick(autoIndex)
+                    else showList("$title - Season $season", labels, playing, back, pick)
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -460,6 +549,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         currentUrl = url
+        homeView?.let { rootFrame.removeView(it) }
+        homeView = null
+        playerView.visibility = View.VISIBLE
+        playerView.requestFocus()
+        val show = lastShow
+        if (queueIndex >= 0 && show != null) {
+            prefs.edit().putString("last_${show.first}", "$lastSeason,$queueIndex").apply()
+        }
         currentReferer = referer
         currentOrigin = origin
         currentUa = if (ua.isNotEmpty()) ua else defaultUa
@@ -570,10 +667,11 @@ class MainActivity : AppCompatActivity() {
     private fun openCurrentList() {
         val show = lastShow
         if (show != null && lastSeason > 0) openEpisodePicker(show.first, show.second, lastSeason)
-        else openSeriesPicker()
+        else showHome()
     }
 
     private fun getNextEpisodeCandidate(): String {
+        if (isMovie) return ""
         if (queueIndex >= 0) return episodeQueue.getOrNull(queueIndex + 1)?.second ?: ""
         if (nextEpisodeUrl.isNotEmpty() && !nextEpisodeUrl.contains("/watch/")) return nextEpisodeUrl
         return guessNextEpisodeUrl(currentUrl)
@@ -666,7 +764,7 @@ class MainActivity : AppCompatActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val isSeekKey = event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
             event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
-        if (isSeekKey && event.action == KeyEvent.ACTION_DOWN &&
+        if (homeView == null && isSeekKey && event.action == KeyEvent.ACTION_DOWN &&
             !playerView.isControllerFullyVisible && !nextEpisodeBtn.hasFocus()) {
             return onKeyDown(event.keyCode, event)
         }
@@ -674,12 +772,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (homeView != null) {
+            if (keyCode == KeyEvent.KEYCODE_BACK) { finish(); return true }
+            return super.onKeyDown(keyCode, event)
+        }
         if (keyCode == KeyEvent.KEYCODE_MENU) {
-            openSeriesPicker()
+            showHome()
             return true
         }
         if (keyCode == KeyEvent.KEYCODE_BACK) {
-            if (playerView.isControllerFullyVisible) playerView.hideController() else openCurrentList()
+            if (playerView.isControllerFullyVisible) playerView.hideController() else showHome()
             return true
         }
         // Controller (UI) laplela asel tarach Left/Right ne YouTube-style continuous seek
