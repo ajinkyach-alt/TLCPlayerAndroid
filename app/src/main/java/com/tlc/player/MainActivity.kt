@@ -194,7 +194,7 @@ class MainActivity : AppCompatActivity() {
                         val doc = docs.getJSONObject(i)
                         val fields = doc.optJSONObject("fields") ?: continue
                         val showId = fields.optJSONObject("show_id")?.optString("stringValue") ?: continue
-                        val title = fields.optJSONObject("title")?.optString("stringValue") ?: "Series $showId"
+                        val title = fields.optJSONObject("title_mr")?.optString("stringValue")?.takeIf { it.isNotBlank() }     ?: fields.optJSONObject("title_hi")?.optString("stringValue")?.takeIf { it.isNotBlank() }     ?: fields.optJSONObject("title")?.optString("stringValue")     ?: "Series $showId"
                         val totalS = fields.optJSONObject("total_seasons")?.optString("integerValue")?.toIntOrNull() ?: 1
                         names.add("$title ($totalS Seasons)")
                         ids.add(showId)
@@ -598,6 +598,23 @@ class MainActivity : AppCompatActivity() {
         }
         if (keyCode == KeyEvent.KEYCODE_BACK) {
             if (playerView.isControllerFullyVisible) playerView.hideController() else openCurrentList()
+            return true
+        }
+        // Arrow keys (Left / Right) ne video 10 second mage-pudhe seek karne
+        if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            player?.let { p ->
+                val target = (p.currentPosition + 10000L).coerceAtMost(p.duration.coerceAtLeast(0L))
+                p.seekTo(target)
+                Toast.makeText(this, "+10s", Toast.LENGTH_SHORT).show()
+            }
+            return true
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+            player?.let { p ->
+                val target = (p.currentPosition - 10000L).coerceAtLeast(0L)
+                p.seekTo(target)
+                Toast.makeText(this, "-10s", Toast.LENGTH_SHORT).show()
+            }
             return true
         }
         return super.onKeyDown(keyCode, event)
