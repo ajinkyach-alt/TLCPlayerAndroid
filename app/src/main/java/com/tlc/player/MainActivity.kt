@@ -390,21 +390,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         val playPauseId = androidx.media3.ui.R.id.exo_play_pause
-        val settingsId = androidx.media3.ui.R.id.exo_settings
 
         for (i in visibleViews.indices) {
             val v = visibleViews[i]
             v.nextFocusLeftId = if (i > 0) visibleViews[i - 1].id else v.id
             v.nextFocusRightId = if (i < visibleViews.lastIndex) visibleViews[i + 1].id else v.id
 
-            if (v.id != settingsId) {
-                v.nextFocusUpId = playPauseId
-                v.nextFocusDownId = v.id
-            } else {
-                v.nextFocusLeftId = playPauseId
-                v.nextFocusUpId = playPauseId
-                v.nextFocusDownId = v.id
-            }
+            v.nextFocusUpId = playPauseId
+            v.nextFocusDownId = v.id
         }
     } // <-- YE CLOSING BRACE MISSING THA (initPlayer yahan band hota hai)
     // Next button nehmi enabled thevnyasathi
@@ -538,9 +531,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun cancelNextPrompt() {
+        if (!isNextPromptShown) return
         isNextPromptShown = false
+        val hadFocus = nextEpisodeBtn.hasFocus()
         nextEpisodeBtn.visibility = View.GONE
-        playerView.requestFocus()
+        if (hadFocus) playerView.requestFocus()
     }
 
     private fun playNextEpisodeNow() {
