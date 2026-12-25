@@ -94,7 +94,9 @@ class MainActivity : AppCompatActivity() {
             setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
                 topBar.visibility = if (visibility == View.VISIBLE) View.VISIBLE else View.GONE
                 if (visibility == View.VISIBLE) {
-                    playerView.findViewById<View>(androidx.media3.ui.R.id.exo_play_pause)?.requestFocus()
+                    playerView.post {
+                        playerView.findViewById<View>(androidx.media3.ui.R.id.exo_play_pause)?.requestFocus()
+                    }
                 }
             })
         }
@@ -385,12 +387,26 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val playPauseId = androidx.media3.ui.R.id.exo_play_pause
+        val settingsId = androidx.media3.ui.R.id.exo_settings
+
         for (i in visibleViews.indices) {
             val v = visibleViews[i]
+            // Left / Right: seedha order mein move ho
             v.nextFocusLeftId = if (i > 0) visibleViews[i - 1].id else v.id
             v.nextFocusRightId = if (i < visibleViews.lastIndex) visibleViews[i + 1].id else v.id
+
+            // Up / Down: agar button Settings nahi hai, to auto Settings pe jump mat hone do
+            if (v.id != settingsId) {
+                v.nextFocusUpId = playPauseId
+                v.nextFocusDownId = v.id
+            } else {
+                // Settings pe aane ke baad Left dabao to wapas Play/Pause pe jao
+                v.nextFocusLeftId = playPauseId
+                v.nextFocusUpId = playPauseId
+                v.nextFocusDownId = v.id
+            }
         }
-    }
 
     // Next button nehmi enabled thevnyasathi
     private inner class NextAwarePlayer(p: Player) : ForwardingPlayer(p) {
