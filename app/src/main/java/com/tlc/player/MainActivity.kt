@@ -68,6 +68,8 @@ class MainActivity : AppCompatActivity() {
     private var episodeQueue: List<Pair<String, String>> = emptyList()
     private var queueIndex = -1
     private var isZoomed = false
+    private var seekStepMs = 10000L
+    private var seekHoldToast: Toast? = null
 
     private val prefs by lazy { getSharedPreferences("tlc_resume_prefs", Context.MODE_PRIVATE) }
 
@@ -338,6 +340,32 @@ class MainActivity : AppCompatActivity() {
         // Settings icon: aplaa menu
         playerView.findViewById<View>(androidx.media3.ui.R.id.exo_settings)
             ?.setOnClickListener { openSettingsMenu() }
+            // TV Remote Focus Highlight for ExoPlayer Controller Buttons
+        val ctrlIds = listOf(
+            androidx.media3.ui.R.id.exo_play_pause,
+            androidx.media3.ui.R.id.exo_prev,
+            androidx.media3.ui.R.id.exo_next,
+            androidx.media3.ui.R.id.exo_rew,
+            androidx.media3.ui.R.id.exo_ffwd,
+            androidx.media3.ui.R.id.exo_settings,
+            androidx.media3.ui.R.id.exo_fullscreen
+        )
+        ctrlIds.forEach { id ->
+            playerView.findViewById<View>(id)?.apply {
+                isFocusable = true
+                isFocusableInTouchMode = false
+                setOnFocusChangeListener { v, hasFocus ->
+                    v.scaleX = if (hasFocus) 1.2f else 1f
+                    v.scaleY = if (hasFocus) 1.2f else 1f
+                    v.background = if (hasFocus) {
+                        GradientDrawable().apply {
+                            setColor(Color.parseColor("#887C3AED"))
+                            cornerRadius = 100f
+                        }
+                    } else null
+                }
+            }
+        }
     }
 
     // Next button nehmi enabled thevnyasathi
@@ -600,22 +628,37 @@ class MainActivity : AppCompatActivity() {
             if (playerView.isControllerFullyVisible) playerView.hideController() else openCurrentList()
             return true
         }
-        // Arrow keys (Left / Right) ne video 10 second mage-pudhe seek karne
-        if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-            player?.let { p ->
-                val target = (p.currentPosition + 10000L).coerceAtMost(p.duration.coerceAtLeast(0L))
-                p.seekTo(target)
-                Toast.makeText(this, "+10s", Toast.LENGTH_SHORT).show()
+        // Controller (UI) laplela asel tarach Left/Right ne YouTube-style continuous seek
+        if (!playerView.isControllerFullyVisible) {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                val isForward = (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)
+                // Arrow dabun thevla (event.repeatCount > 0) tar speed vadhte
+                val step = when {
+                    event == null || event.repeatCount == 0 -> 10000L
+                    event.repeatCount < 5 -> 15000L
+                    event.repeatCount < 12 -> 30000L
+                    else -> 60000L
+                }
+                player?.let { p ->
+                    val dur = p.duration.coerceAtLeast(0L)
+                    val delta = if (isForward) step else -step
+                    val target = (p.currentPosition + delta).coerceIn(0L, dur)
+                    p.seekTo(target)
+                    val sign = if (isForward) "⏩ +" else "⏪ -"
+                    seekHoldToast?.cancel()
+                    seekHoldToast = Toast.makeText(
+                        this,
+                        "$sign${step / 1000}s  (${formatTime(target)})",
+                        Toast.LENGTH_SHORT
+                    )
+                    seekHoldToast?.show()
+                }
+                return true
             }
-            return true
-        }
-        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-            player?.let { p ->
-                val target = (p.currentPosition - 10000L).coerceAtLeast(0L)
-                p.seekTo(target)
-                Toast.makeText(this, "-10s", Toast.LENGTH_SHORT).show()
+            if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
+                playerView.showController()
+                return true
             }
-            return true
         }
         return super.onKeyDown(keyCode, event)
     }
