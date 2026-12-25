@@ -187,7 +187,8 @@ class MainActivity : AppCompatActivity() {
     // ---------------- FIRESTORE SERIES PICKER ----------------
     // ---------------- HOME SCREEN (TILES) ----------------
     private data class Tile(val id: String, val title: String, val sub: String, var poster: String,
-                            val seasons: Int, val movieUrl: String)
+                            val seasons: Int, val movieUrl: String,
+                            val searchName: String = title)
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -209,15 +210,17 @@ class MainActivity : AppCompatActivity() {
         topBar.visibility = View.GONE
         homeView?.let { rootFrame.removeView(it) }
 
-        val row = android.widget.LinearLayout(this).apply { clipChildren = false; setPadding(dp(32), dp(16), dp(32), dp(16)) }
+        val row = android.widget.LinearLayout(this).apply {
+            clipChildren = false; clipToPadding = false; setPadding(dp(64), dp(24), dp(64), dp(24))
+        }
         val status = label("Loading...", 16f, Color.LTGRAY)
         val home = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.BLACK)
-            addView(label("Web Series & Movies", 24f).apply { setPadding(dp(40), 0, 0, dp(8)) })
-            addView(status.apply { setPadding(dp(40), 0, 0, 0) })
-            addView(android.widget.HorizontalScrollView(this@MainActivity).apply { clipChildren = false; addView(row) })
+            addView(label("Web Series & Movies", 24f).apply { setPadding(dp(64), 0, 0, dp(8)) })
+            addView(status.apply { setPadding(dp(64), 0, 0, 0) })
+            addView(android.widget.HorizontalScrollView(this@MainActivity).apply { clipChildren = false; clipToPadding = false; addView(row) })
         }
         homeView = home
         rootFrame.addView(home, android.widget.FrameLayout.LayoutParams(-1, -1))
@@ -226,8 +229,10 @@ class MainActivity : AppCompatActivity() {
             try {
                 val tiles = readDocs("series").map { (id, f) ->
                     val n = f.optJSONObject("total_seasons")?.optString("integerValue")?.toIntOrNull() ?: 1
-                    Tile(f.str("show_id").ifEmpty { id }, f.str("title").ifEmpty { "Series $id" },
-                        "Series · $n Seasons", f.str("poster"), n, "")
+                    val en = f.str("title").ifEmpty { "Series $id" }
+                    val shown = f.str("title_mr").ifBlank { f.str("title_hi") }.ifBlank { en }
+                    Tile(f.str("show_id").ifEmpty { id }, shown,
+                        "Series · $n Seasons", f.str("poster"), n, "", en)
                 } + (try { readDocs("movies") } catch (e: Exception) { emptyList() }).map { (id, f) ->
                     Tile(id, f.str("title").ifEmpty { "Movie" }, "Movie", f.str("poster"), 0, f.str("url"))
                 }
@@ -265,20 +270,26 @@ class MainActivity : AppCompatActivity() {
     private fun makeTile(tile: Tile): View {
         val image = android.widget.ImageView(this).apply {
             scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
-            setBackgroundColor(Color.parseColor("#22222A"))
         }
         val box = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             isFocusable = true
             isClickable = true
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            addView(image, dp(150), dp(225))
-            addView(label(tile.title, 15f), dp(150), -2)
-            addView(label(tile.sub, 12f, Color.GRAY))
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            addView(android.widget.FrameLayout(this@MainActivity).apply {
+                addView(label(tile.title, 18f).apply {
+                    gravity = android.view.Gravity.CENTER
+                    maxLines = 3
+                    setBackgroundColor(Color.parseColor("#22222A"))
+                }, -1, -1)
+                addView(image, -1, -1)
+            }, dp(130), dp(195))
+            addView(label(tile.title, 15f), dp(130), -2)
+            addView(label(tile.sub, 12f, Color.LTGRAY), dp(130), -2)
             setOnFocusChangeListener { v, f ->
                 v.scaleX = if (f) 1.1f else 1f
                 v.scaleY = v.scaleX
-                v.setBackgroundColor(if (f) Color.parseColor("#7C3AED") else Color.TRANSPARENT)
+                v.background = if (f) GradientDrawable().apply { setStroke(dp(3), Color.parseColor("#A78BFA")) } else null
             }
             setOnClickListener { playTile(tile) }
             // OK dabun dharla tar season / episode list
@@ -291,13 +302,13 @@ class MainActivity : AppCompatActivity() {
         thread {
             try {
                 if (tile.poster.isEmpty() && tile.seasons > 0) {
-                    val q = Uri.encode(tile.title)
+                    val q = Uri.encode(tile.searchName)
                     tile.poster = JSONObject(URL("https://api.tvmaze.com/singlesearch/shows?q=$q").readText())
                         .optJSONObject("image")?.optString("medium") ?: ""
                 }
-                val bmp = URL(tile.poster).openStream().use { android.graphics.BitmapFactory.decodeStream(it) }
+                val bmp = URL(tile.poster.replaceFirst("http://", "https://")).openStream().use { android.graphics.BitmapFactory.decodeStream(it) }
                 runOnUiThread { image.setImageBitmap(bmp) }
-            } catch (e: Exception) { }
+            } catch (e: Exception) { android.util.Log.e("POSTER", "${tile.searchName}: $e") }
         }
         return box
     }
