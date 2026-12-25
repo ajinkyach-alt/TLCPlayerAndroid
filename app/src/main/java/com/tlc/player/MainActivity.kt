@@ -31,6 +31,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -92,6 +93,9 @@ class MainActivity : AppCompatActivity() {
             controllerShowTimeoutMs = 3500
             setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
                 topBar.visibility = if (visibility == View.VISIBLE) View.VISIBLE else View.GONE
+                if (visibility == View.VISIBLE) {
+                    playerView.findViewById<View>(androidx.media3.ui.R.id.exo_play_pause)?.requestFocus()
+                }
             })
         }
 
@@ -313,20 +317,32 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------- PLAYER CORE ----------------
     private fun initPlayer() {
-        player = ExoPlayer.Builder(this).build().apply {
-            addListener(object : Player.Listener {
-                override fun onPlaybackStateChanged(state: Int) {
-                    if (state == Player.STATE_ENDED) {
-                        saveProgress(currentUrl, 0L)
-                        if (getNextEpisodeCandidate().isNotEmpty()) {
-                            playNextEpisodeNow()
-                        } else if (hasNext()) {
-                            showNextEpisodePrompt()
+        val trackSelector = DefaultTrackSelector(this).apply {
+            setParameters(
+                buildUponParameters()
+                    .setForceHighestSupportedBitrate(true)
+                    .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                    .setMaxVideoBitrate(Int.MAX_VALUE)
+            )
+        }
+
+        player = ExoPlayer.Builder(this)
+            .setTrackSelector(trackSelector)
+            .build()
+            .apply {
+                addListener(object : Player.Listener {
+                    override fun onPlaybackStateChanged(state: Int) {
+                        if (state == Player.STATE_ENDED) {
+                            saveProgress(currentUrl, 0L)
+                            if (getNextEpisodeCandidate().isNotEmpty()) {
+                                playNextEpisodeNow()
+                            } else if (hasNext()) {
+                                showNextEpisodePrompt()
+                            }
                         }
                     }
-                }
-            })
-        }
+                })
+            }
         playerView.player = NextAwarePlayer(player!!)
 
         // Full screen button (settings icon chya bajula): Fit <-> Zoom
@@ -340,24 +356,26 @@ class MainActivity : AppCompatActivity() {
         // Settings icon: aplaa menu
         playerView.findViewById<View>(androidx.media3.ui.R.id.exo_settings)
             ?.setOnClickListener { openSettingsMenu() }
-            // TV Remote Focus Highlight for ExoPlayer Controller Buttons
+
+        // TV Remote Focus Highlight + Explicit Left/Right order (taaki Settings pe return na ho)
         val ctrlIds = listOf(
-            androidx.media3.ui.R.id.exo_play_pause,
             androidx.media3.ui.R.id.exo_prev,
-            androidx.media3.ui.R.id.exo_next,
             androidx.media3.ui.R.id.exo_rew,
+            androidx.media3.ui.R.id.exo_play_pause,
             androidx.media3.ui.R.id.exo_ffwd,
+            androidx.media3.ui.R.id.exo_next,
             androidx.media3.ui.R.id.exo_settings,
             androidx.media3.ui.R.id.exo_fullscreen
         )
-        ctrlIds.forEach { id ->
-            playerView.findViewById<View>(id)?.apply {
-                isFocusable = true
-                isFocusableInTouchMode = false
-                setOnFocusChangeListener { v, hasFocus ->
-                    v.scaleX = if (hasFocus) 1.2f else 1f
-                    v.scaleY = if (hasFocus) 1.2f else 1f
-                    v.background = if (hasFocus) {
+
+        val visibleViews = ctrlIds.mapNotNull { id ->
+            playerView.findViewById<View>(id)?.also { v ->
+                v.isFocusable = true
+                v.isFocusableInTouchMode = false
+                v.setOnFocusChangeListener { view, hasFocus ->
+                    view.scaleX = if (hasFocus) 1.2f else 1f
+                    view.scaleY = if (hasFocus) 1.2f else 1f
+                    view.background = if (hasFocus) {
                         GradientDrawable().apply {
                             setColor(Color.parseColor("#887C3AED"))
                             cornerRadius = 100f
@@ -365,6 +383,12 @@ class MainActivity : AppCompatActivity() {
                     } else null
                 }
             }
+        }
+
+        for (i in visibleViews.indices) {
+            val v = visibleViews[i]
+            v.nextFocusLeftId = if (i > 0) visibleViews[i - 1].id else v.id
+            v.nextFocusRightId = if (i < visibleViews.lastIndex) visibleViews[i + 1].id else v.id
         }
     }
 
