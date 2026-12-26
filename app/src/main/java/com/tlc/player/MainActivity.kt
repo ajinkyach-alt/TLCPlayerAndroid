@@ -617,6 +617,7 @@ class MainActivity : AppCompatActivity() {
         val trackSelector = DefaultTrackSelector(this).apply {
             setParameters(
                 buildUponParameters()
+                    .setPreferredAudioLanguage("hi")
                     .setForceHighestSupportedBitrate(true)
                     .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
                     .setMaxVideoBitrate(Int.MAX_VALUE)
