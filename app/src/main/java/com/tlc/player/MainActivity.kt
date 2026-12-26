@@ -140,8 +140,35 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
+        // Top-right corner: clean Episodes List icon (image jaisa minimal style)
+        val episodesBtn = Button(this).apply {
+            text = "☰"
+            setTextColor(Color.WHITE)
+            textSize = 22f
+            isAllCaps = false
+            isFocusable = true
+            isFocusableInTouchMode = false
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(24, 10, 24, 10)
+            background = null
+            setOnFocusChangeListener { v, hasFocus ->
+                v.background = if (hasFocus) {
+                    GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(Color.parseColor("#557C3AED"))
+                        setStroke(3, Color.parseColor("#A78BFA"))
+                    }
+                } else null
+            }
+            setOnClickListener { openCurrentList() }
+        }
+
         headerRow.addView(backBtn)
         headerRow.addView(titleText)
+        headerRow.addView(episodesBtn)
         topBar.addView(headerRow)
 
         // 3. Floating Next Episode Button
@@ -184,7 +211,6 @@ class MainActivity : AppCompatActivity() {
         showHome()
     }
 
-    // ---------------- FIRESTORE SERIES PICKER ----------------
     // ---------------- HOME SCREEN (TILES) ----------------
     private data class Tile(val id: String, val title: String, val sub: String, var poster: String,
                             val seasons: Int, val movieUrl: String,
@@ -508,7 +534,8 @@ class MainActivity : AppCompatActivity() {
             nextFocusUpId = id
             setOnFocusChangeListener { v, f -> v.scaleY = if (f) 1.8f else 1f }
         }
-    } // <-- YE CLOSING BRACE MISSING THA (initPlayer yahan band hota hai)
+    }
+
     // Next button nehmi enabled thevnyasathi
     private inner class NextAwarePlayer(p: Player) : ForwardingPlayer(p) {
         override fun getAvailableCommands(): Player.Commands =
@@ -689,7 +716,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun guessNextEpisodeUrl(url: String): String {
-        val pattern = Pattern.compile("(?i)(episode[=_-]?|ep[=_-]?|e)(\\d{1,3})")
+        val pattern = Pattern.compile("(?i)(episode[=_-]?|ep[=_-]?|e)(\d{1,3})")
         val matcher = pattern.matcher(url)
         var lastMatchStart = -1
         var lastMatchEnd = -1
