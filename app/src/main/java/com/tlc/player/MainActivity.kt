@@ -51,6 +51,7 @@ class MainActivity : AppCompatActivity() {
     private var isMovie = false
     private lateinit var topBar: LinearLayout
     private lateinit var titleText: TextView
+    private lateinit var episodesBtn: Button
     private lateinit var nextEpisodeBtn: Button
     private var player: ExoPlayer? = null
 
@@ -141,7 +142,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Top-right corner: clean Episodes List icon (image jaisa minimal style)
-        val episodesBtn = Button(this).apply {
+        episodesBtn = Button(this).apply {
+            id = View.generateViewId()
+            nextFocusDownId = androidx.media3.ui.R.id.exo_progress
             text = "☰"
             setTextColor(Color.WHITE)
             textSize = 22f
@@ -155,6 +158,9 @@ class MainActivity : AppCompatActivity() {
             setPadding(24, 10, 24, 10)
             background = null
             setOnFocusChangeListener { v, hasFocus ->
+                // focus button var astana controls lapu naye
+                playerView.controllerShowTimeoutMs = if (hasFocus) 0 else 3500
+                if (hasFocus) playerView.showController()
                 v.background = if (hasFocus) {
                     GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
@@ -416,7 +422,10 @@ class MainActivity : AppCompatActivity() {
                     val labels = list.map { if (it.streamUrl.isNotEmpty()) "${it.label} [Ready]" else it.label }.toTypedArray()
                     lastSeason = season
                     val playing = list.indexOfFirst { it.streamUrl == currentUrl }.coerceAtLeast(0)
-                    val back = { openSeasonPicker(showId, title, lastShow?.third ?: season) }
+                    val back: () -> Unit = {
+                        if (homeView == null) playerView.requestFocus()
+                        else openSeasonPicker(showId, title, lastShow?.third ?: season)
+                    }
                     val pick: (Int) -> Unit = { which ->
                         val ep = list[which]
                         if (ep.streamUrl.isEmpty()) {
@@ -531,7 +540,7 @@ class MainActivity : AppCompatActivity() {
             isFocusable = true
             setKeyTimeIncrement(10000L)
             nextFocusDownId = playPauseId
-            nextFocusUpId = id
+            nextFocusUpId = episodesBtn.id
             setOnFocusChangeListener { v, f -> v.scaleY = if (f) 1.8f else 1f }
         }
     }
@@ -595,6 +604,7 @@ class MainActivity : AppCompatActivity() {
         if (queueIndex >= 0 && show != null) {
             prefs.edit().putString("last_${show.first}", "$lastSeason,$queueIndex").apply()
         }
+        episodesBtn.visibility = if (queueIndex >= 0) View.VISIBLE else View.GONE
         currentReferer = referer
         currentOrigin = origin
         currentUa = if (ua.isNotEmpty()) ua else defaultUa
@@ -716,7 +726,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun guessNextEpisodeUrl(url: String): String {
-        val pattern = Pattern.compile("(?i)(episode[=_-]?|ep[=_-]?|e)(\d{1,3})")
+        val pattern = Pattern.compile("(?i)(episode[=_-]?|ep[=_-]?|e)(\\d{1,3})")
         val matcher = pattern.matcher(url)
         var lastMatchStart = -1
         var lastMatchEnd = -1
