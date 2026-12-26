@@ -44,7 +44,9 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var playerView: PlayerView
     private lateinit var rootFrame: FrameLayout
-    private var currentDialog: AlertDialog? = null
+    private var currentDialog: android.app.Dialog? = null
+    private val metaCache = java.util.concurrent.ConcurrentHashMap<String, Map<String, EpRow>>()
+    private val thumbCache = java.util.concurrent.ConcurrentHashMap<String, android.graphics.Bitmap>()
     private var lastShow: Triple<String, String, Int>? = null
     private var lastSeason = 0
     private var homeView: View? = null
@@ -414,18 +416,20 @@ class MainActivity : AppCompatActivity() {
                 }
                 list.sortBy { it.num }
 
+                val meta = if (autoIndex < 0) episodeMeta(showId) else emptyMap()
+                val rows = list.map {
+                    val m = meta["$season-${it.num}"]
+                    EpRow(it.num, m?.name ?: it.label, m?.summary ?: "", m?.runtime ?: 0,
+                        m?.image ?: "", it.streamUrl.isNotEmpty())
+                }
+
                 runOnUiThread {
                     if (list.isEmpty()) {
                         Toast.makeText(this, "Episodes sapadle nahit.", Toast.LENGTH_SHORT).show()
                         return@runOnUiThread
                     }
-                    val labels = list.map { if (it.streamUrl.isNotEmpty()) "${it.label} [Ready]" else it.label }.toTypedArray()
-                    lastSeason = season
                     val playing = list.indexOfFirst { it.streamUrl == currentUrl }.coerceAtLeast(0)
-                    val back: () -> Unit = {
-                        if (homeView == null) playerView.requestFocus()
-                        else openSeasonPicker(showId, title, lastShow?.third ?: season)
-                    }
+                    val back: () -> Unit = { if (homeView == null) playerView.requestFocus() }
                     val pick: (Int) -> Unit = { which ->
                         val ep = list[which]
                         if (ep.streamUrl.isEmpty()) {
@@ -436,12 +440,13 @@ class MainActivity : AppCompatActivity() {
                             nextEpisodeUrl = ep.nextUrl
                             episodeQueue = list.map { it.label to it.streamUrl }
                             queueIndex = which
+                            lastSeason = season
                             isMovie = false
                             playStream(ep.streamUrl, "", "", defaultUa)
                         }
                     }
                     if (autoIndex in list.indices) pick(autoIndex)
-                    else showList("$title - Season $season", labels, playing, back, pick)
+                    else showEpisodeList(showId, title, season, rows, playing, back, pick)
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -450,6 +455,143 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    // ---------------- EPISODE LIST (thumbnail style) ----------------
+    private data class EpRow(val num: Int, val name: String, val summary: String,
+                             val runtime: Int, val image: String, val ready: Boolean)
+
+    // TVMaze varun episode che naav, photo, mahiti (background thread)
+    private fun episodeMeta(showId: String): Map<String, EpRow> {
+        metaCache[showId]?.let { return it }
+        return try {
+            val doc = JSONObject(URL("$baseFirestore/series/$showId").readText())
+            val en = doc.getJSONObject("fields").str("title")
+            val show = JSONObject(URL("https://api.tvmaze.com/singlesearch/shows?q=${Uri.encode(en)}&embed=episodes").readText())
+            val eps = show.getJSONObject("_embedded").getJSONArray("episodes")
+            val map = (0 until eps.length()).associate { i ->
+                val e = eps.getJSONObject(i)
+                val summary = e.optString("summary").takeIf { it != "null" } ?: ""
+                "${e.optInt("season")}-${e.optInt("number")}" to EpRow(
+                    e.optInt("number"), e.optString("name"),
+                    summary.replace(Regex("<[^>]*>"), "").replace("&amp;", "&"),
+                    e.optInt("runtime"),
+                    (e.optJSONObject("image")?.optString("medium") ?: "").replaceFirst("http://", "https://"),
+                    true)
+            }
+            metaCache[showId] = map
+            map
+        } catch (e: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun loadThumb(view: android.widget.ImageView, url: String) {
+        view.tag = url
+        view.setImageBitmap(thumbCache[url])
+        if (url.isEmpty() || thumbCache.containsKey(url)) return
+        thread {
+            try {
+                val bmp = URL(url).openStream().use { android.graphics.BitmapFactory.decodeStream(it) }
+                    ?: return@thread
+                thumbCache[url] = bmp
+                runOnUiThread { if (view.tag == url) view.setImageBitmap(bmp) }
+            } catch (e: Exception) { }
+        }
+    }
+
+    private fun showEpisodeList(showId: String, title: String, season: Int, rows: List<EpRow>,
+                                playing: Int, onBack: () -> Unit, onPick: (Int) -> Unit) {
+        currentDialog?.dismiss()
+        val dialog = android.app.Dialog(this)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+
+        val seasonBtn = Button(this).apply {
+            text = "Season $season  ▾"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#2A2240"))
+            setOnFocusChangeListener { v, f ->
+                v.setBackgroundColor(Color.parseColor(if (f) "#7C3AED" else "#2A2240"))
+            }
+            setOnClickListener {
+                val names = (1..(lastShow?.third ?: season)).map { "Season $it" }.toTypedArray()
+                showList(title, names, season - 1, { openEpisodePicker(showId, title, season) }) { i ->
+                    openEpisodePicker(showId, title, i + 1)
+                }
+            }
+        }
+        val header = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, dp(8), dp(10))
+            addView(label("Episodes", 22f), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(seasonBtn)
+        }
+
+        val adapter = object : android.widget.BaseAdapter() {
+            override fun getCount() = rows.size
+            override fun getItem(position: Int) = rows[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                val ep = rows[position]
+                val image = android.widget.ImageView(this@MainActivity).apply {
+                    scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                    setBackgroundColor(Color.parseColor("#2A2240"))
+                }
+                loadThumb(image, ep.image)
+                val info = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(14), 0, dp(8), 0)
+                    val mark = if (position == playing) "▶  " else ""
+                    addView(label("$mark${ep.num}  ${ep.name}", 16f))
+                    addView(label(if (ep.ready) ep.summary else "Ajun ready nahi", 12f, Color.LTGRAY).apply {
+                        maxLines = 3
+                    })
+                }
+                return LinearLayout(this@MainActivity).apply {
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    alpha = if (ep.ready) 1f else 0.5f
+                    addView(image, dp(128), dp(72))
+                    addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+                    if (ep.runtime > 0) addView(label("${ep.runtime} min", 11f, Color.GRAY))
+                }
+            }
+        }
+
+        val listView = android.widget.ListView(this).apply {
+            this.adapter = adapter
+            divider = null
+            selector = GradientDrawable().apply {
+                setColor(Color.parseColor("#3B2A63"))
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(2), Color.parseColor("#A78BFA"))
+            }
+            setOnItemClickListener { _, _, position, _ ->
+                dialog.dismiss()
+                onPick(position)
+            }
+        }
+
+        dialog.setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F2161022"))
+                cornerRadius = dp(16).toFloat()
+            }
+            addView(header, -1, -2)
+            addView(listView, LinearLayout.LayoutParams(-1, 0, 1f))
+        })
+        dialog.setOnCancelListener { onBack() }
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            val screen = resources.displayMetrics
+            setLayout((screen.widthPixels * 0.75).toInt(), (screen.heightPixels * 0.9).toInt())
+        }
+        listView.requestFocus()
+        listView.setSelection(playing)
+        currentDialog = dialog
     }
 
     // ---------------- PLAYER CORE ----------------
