@@ -388,38 +388,40 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openEpisodePicker(showId: String, title: String, season: Int, autoIndex: Int = -1) {
-        Toast.makeText(this, "Loading Season $season...", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Loading episodes...", Toast.LENGTH_SHORT).show()
         thread {
             try {
-                val url = "$baseFirestore/series/$showId/seasons/s$season/episodes?pageSize=100"
-                val conn = URL(url).openConnection() as HttpURLConnection
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
-                val text = conn.inputStream.bufferedReader().readText()
-                conn.disconnect()
-
-                val docs = JSONObject(text).optJSONArray("documents")
-                data class EpItem(val num: Int, val label: String, val streamUrl: String, val pageUrl: String, val nextUrl: String)
+                data class EpItem(val season: Int, val num: Int, val label: String, val streamUrl: String, val pageUrl: String, val nextUrl: String)
                 val list = mutableListOf<EpItem>()
+                val wanted = if (season == 0) (1..(lastShow?.third ?: 1)).toList() else listOf(season)
 
-                if (docs != null) {
+                for (sn in wanted) {
+                    val url = "$baseFirestore/series/$showId/seasons/s$sn/episodes?pageSize=100"
+                    val conn = URL(url).openConnection() as HttpURLConnection
+                    conn.connectTimeout = 5000
+                    conn.readTimeout = 5000
+                    val text = conn.inputStream.bufferedReader().readText()
+                    conn.disconnect()
+
+                    val docs = JSONObject(text).optJSONArray("documents") ?: continue
                     for (i in 0 until docs.length()) {
                         val fields = docs.getJSONObject(i).optJSONObject("fields") ?: continue
                         val epNum = fields.optJSONObject("episode")?.optString("integerValue")?.toIntOrNull() ?: (i + 1)
-                        val epTitle = fields.optJSONObject("title")?.optString("stringValue") ?: "S${season}E$epNum"
+                        val epTitle = fields.optJSONObject("title")?.optString("stringValue") ?: "S${sn}E$epNum"
                         val streamUrl = fields.optJSONObject("url")?.optString("stringValue") ?: ""
                         val pageUrl = fields.optJSONObject("page_url")?.optString("stringValue") ?: ""
                         val nextUrl = fields.optJSONObject("next_url")?.optString("stringValue")
                             ?: fields.optJSONObject("next_page_url")?.optString("stringValue") ?: ""
-                        list.add(EpItem(epNum, epTitle, streamUrl, pageUrl, nextUrl))
+                        list.add(EpItem(sn, epNum, epTitle, streamUrl, pageUrl, nextUrl))
                     }
                 }
-                list.sortBy { it.num }
+                list.sortWith(compareBy<EpItem>({ it.season }, { it.num }))
 
                 val meta = if (autoIndex < 0) episodeMeta(showId) else emptyMap()
                 val rows = list.map {
-                    val m = meta["$season-${it.num}"]
-                    EpRow(it.num, m?.name ?: it.label, m?.summary ?: "", m?.runtime ?: 0,
+                    val m = meta["${it.season}-${it.num}"]
+                    val prefix = if (season == 0) "S${it.season} · " else ""
+                    EpRow(it.num, prefix + (m?.name ?: it.label), m?.summary ?: "", m?.runtime ?: 0,
                         m?.image ?: "", it.streamUrl.isNotEmpty())
                 }
 
@@ -438,9 +440,10 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             titleText.text = ep.label
                             nextEpisodeUrl = ep.nextUrl
-                            episodeQueue = list.map { it.label to it.streamUrl }
-                            queueIndex = which
-                            lastSeason = season
+                            val same = list.filter { it.season == ep.season }
+                            episodeQueue = same.map { it.label to it.streamUrl }
+                            queueIndex = same.indexOf(ep)
+                            lastSeason = ep.season
                             isMovie = false
                             playStream(ep.streamUrl, "", "", defaultUa)
                         }
@@ -506,26 +509,29 @@ class MainActivity : AppCompatActivity() {
         val dialog = android.app.Dialog(this)
         dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
 
-        val seasonBtn = Button(this).apply {
-            text = "Season $season  ▾"
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#2A2240"))
-            setOnFocusChangeListener { v, f ->
-                v.setBackgroundColor(Color.parseColor(if (f) "#7C3AED" else "#2A2240"))
-            }
-            setOnClickListener {
-                val names = (1..(lastShow?.third ?: season)).map { "Season $it" }.toTypedArray()
-                showList(title, names, season - 1, { openEpisodePicker(showId, title, season) }) { i ->
-                    openEpisodePicker(showId, title, i + 1)
+        val total = lastShow?.third ?: maxOf(season, 1)
+        fun go(target: Int) = openEpisodePicker(showId, title, target)
+
+        val tabs = LinearLayout(this)
+        for (n in 0..total) {
+            val normal = Color.parseColor(if (n == season) "#5B3FA8" else "#2A2240")
+            val tab = Button(this).apply {
+                text = if (n == 0) "All" else "Season $n"
+                isAllCaps = false
+                setTextColor(Color.WHITE)
+                setBackgroundColor(normal)
+                setOnFocusChangeListener { v, f ->
+                    v.setBackgroundColor(if (f) Color.parseColor("#A855F7") else normal)
                 }
+                setOnClickListener { go(n) }
             }
+            tabs.addView(tab, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
         }
         val header = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.VERTICAL
             setPadding(dp(8), 0, dp(8), dp(10))
-            addView(label("Episodes", 22f), LinearLayout.LayoutParams(0, -2, 1f))
-            addView(seasonBtn)
+            addView(label("Episodes", 22f))
+            addView(android.widget.HorizontalScrollView(this@MainActivity).apply { addView(tabs) })
         }
 
         val adapter = object : android.widget.BaseAdapter() {
@@ -565,6 +571,18 @@ class MainActivity : AppCompatActivity() {
                 setColor(Color.parseColor("#3B2A63"))
                 cornerRadius = dp(8).toFloat()
                 setStroke(dp(2), Color.parseColor("#A78BFA"))
+            }
+            // Left/Right se season badlo
+            setOnKeyListener { _, keyCode, event ->
+                val step = when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> -1
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> 1
+                    else -> 0
+                }
+                if (step != 0 && event.action == KeyEvent.ACTION_DOWN && season + step in 0..total) {
+                    go(season + step)
+                }
+                step != 0
             }
             setOnItemClickListener { _, _, position, _ ->
                 dialog.dismiss()
