@@ -59,7 +59,6 @@ class MainActivity : AppCompatActivity() {
     private var webView: android.webkit.WebView? = null
 
     private val baseFirestore = "https://firestore.googleapis.com/v1/projects/tv-stream-40b76/databases/(default)/documents"
-    private val firebaseUrl = "$baseFirestore/stream/current"
     private val defaultUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     private var currentUrl = ""
@@ -67,10 +66,8 @@ class MainActivity : AppCompatActivity() {
     private var currentOrigin = ""
     private var currentUa = defaultUa
     private var nextEpisodeUrl = ""
-    private var lastFirebaseUrl: String? = null
 
     private val handler = Handler(Looper.getMainLooper())
-    private var isPolling = true
     private var isNextPromptShown = false
     // Current season chi list: (title, stream URL)
     private var episodeQueue: List<Pair<String, String>> = emptyList()
@@ -215,7 +212,6 @@ class MainActivity : AppCompatActivity() {
         setContentView(rootFrame)
 
         initPlayer()
-        startFirebasePolling()
         startProgressWatcher()
         showHome()
     }
@@ -354,7 +350,31 @@ class MainActivity : AppCompatActivity() {
         return box
     }
 
+    private fun playCast() {
+        val home = homeView
+        thread {
+            val f = try { readDocs("stream").firstOrNull { it.first == "current" }?.second } catch (e: Exception) { null }
+            runOnUiThread {
+                if (homeView !== home) return@runOnUiThread
+                val url = f?.str("url")?.trim() ?: ""
+                if (f == null || url.isEmpty()) {
+                    Toast.makeText(this, "Link nahi mila", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                isMovie = true
+                queueIndex = -1
+                nextEpisodeUrl = ""
+                titleText.text = f.str("title").ifEmpty { "Cast Link" }
+                playStream(url, f.str("referer"), f.str("origin"), f.str("ua"))
+            }
+        }
+    }
+
     private fun playTile(tile: Tile) {
+        if (tile.sub == "Cast Link") {
+            playCast()
+            return
+        }
         if (tile.seasons == 0) {
             if (tile.movieUrl.isEmpty()) return
             isMovie = true
@@ -979,57 +999,6 @@ class MainActivity : AppCompatActivity() {
         return String.format("%02d:%02d", min, sec)
     }
 
-    private fun startFirebasePolling() {
-        val runnable = object : Runnable {
-            override fun run() {
-                if (!isPolling) return
-                thread {
-                    try {
-                        val conn = URL(firebaseUrl).openConnection() as HttpURLConnection
-                        conn.connectTimeout = 4000
-                        conn.readTimeout = 4000
-                        if (conn.responseCode == 200) {
-                            val response = conn.inputStream.bufferedReader().readText()
-                            val json = JSONObject(response)
-                            val fields = json.optJSONObject("fields")
-                            if (fields != null) {
-                                val url = fields.optJSONObject("url")?.optString("stringValue", "")?.trim() ?: ""
-                                val title = fields.optJSONObject("title")?.optString("stringValue", "")?.trim() ?: ""
-                                val nextUrl = fields.optJSONObject("next_url")?.optString("stringValue", "")?.trim() ?: ""
-                                val referer = fields.optJSONObject("referer")?.optString("stringValue", "")?.trim() ?: ""
-                                val origin = fields.optJSONObject("origin")?.optString("stringValue", "")?.trim() ?: ""
-                                val ua = fields.optJSONObject("ua")?.optString("stringValue", "")?.trim() ?: ""
-
-                                if (lastFirebaseUrl == null) lastFirebaseUrl = url
-                                if (url.isNotEmpty() && url != lastFirebaseUrl) {
-                                    lastFirebaseUrl = url
-                                    runOnUiThread {
-                                        currentDialog?.dismiss()
-                                        currentDialog = AlertDialog.Builder(this@MainActivity)
-                                            .setTitle("Naya link aaya")
-                                            .setMessage(title.ifEmpty { url })
-                                            .setPositiveButton("Play") { _, _ ->
-                                                titleText.text = title.ifEmpty { "Cast Link" }
-                                                isMovie = false
-                                                queueIndex = -1
-                                                nextEpisodeUrl = nextUrl
-                                                playStream(url, referer, origin, ua)
-                                            }
-                                            .setNegativeButton("Cancel", null)
-                                            .show()
-                                    }
-                                }
-                            }
-                        }
-                        conn.disconnect()
-                    } catch (_: Exception) {}
-                }
-                handler.postDelayed(this, 2000)
-            }
-        }
-        handler.post(runnable)
-    }
-
     // Controls laplele astana Left/Right seedha seek karel
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val isSeekKey = event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
@@ -1110,7 +1079,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        isPolling = false
         cancelNextPrompt()
         closeWeb()
         handler.removeCallbacksAndMessages(null)
