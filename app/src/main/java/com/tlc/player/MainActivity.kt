@@ -56,6 +56,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var episodesBtn: Button
     private lateinit var nextEpisodeBtn: Button
     private var player: ExoPlayer? = null
+    private var webView: android.webkit.WebView? = null
 
     private val baseFirestore = "https://firestore.googleapis.com/v1/projects/tv-stream-40b76/databases/(default)/documents"
     private val firebaseUrl = "$baseFirestore/stream/current"
@@ -222,7 +223,8 @@ class MainActivity : AppCompatActivity() {
     // ---------------- HOME SCREEN (TILES) ----------------
     private data class Tile(val id: String, val title: String, val sub: String, var poster: String,
                             val seasons: Int, val movieUrl: String,
-                            val searchName: String = title)
+                            val searchName: String = title,
+                            val referer: String = "", val origin: String = "", val ua: String = "")
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -233,6 +235,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showHome() {
         currentDialog?.dismiss()
+        closeWeb()
         player?.let { saveProgress(currentUrl, if (it.playbackState == Player.STATE_ENDED) 0L else it.currentPosition) }
         currentUrl = ""
         queueIndex = -1
@@ -268,7 +271,11 @@ class MainActivity : AppCompatActivity() {
                     Tile(f.str("show_id").ifEmpty { id }, shown,
                         "Series · $n Seasons", f.str("poster"), n, "", en)
                 } + (try { readDocs("movies") } catch (e: Exception) { emptyList() }).map { (id, f) ->
-                    Tile(id, f.str("title").ifEmpty { "Movie" }, "Movie", f.str("poster"), 0, f.str("url"))
+                    Tile(id, f.str("title").ifEmpty { "Movie" }, "Movie", f.str("poster"), 0, f.str("url"),
+                        referer = f.str("referer"), origin = f.str("origin"), ua = f.str("ua"))
+                } + (try { readDocs("stream") } catch (e: Exception) { emptyList() }).map { (id, f) ->
+                    Tile(id, f.str("title").ifEmpty { "Cast Link" }, "Cast Link", "", 0, f.str("url"),
+                        referer = f.str("referer"), origin = f.str("origin"), ua = f.str("ua"))
                 }
                 runOnUiThread {
                     if (homeView !== home) return@runOnUiThread
@@ -354,7 +361,7 @@ class MainActivity : AppCompatActivity() {
             queueIndex = -1
             nextEpisodeUrl = ""
             titleText.text = tile.title
-            playStream(tile.movieUrl, "", "", defaultUa)
+            playStream(tile.movieUrl, tile.referer, tile.origin, tile.ua)
             return
         }
         lastShow = Triple(tile.id, tile.title, tile.seasons)
@@ -391,7 +398,8 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "Loading episodes...", Toast.LENGTH_SHORT).show()
         thread {
             try {
-                data class EpItem(val season: Int, val num: Int, val label: String, val streamUrl: String, val pageUrl: String, val nextUrl: String)
+                data class EpItem(val season: Int, val num: Int, val label: String, val streamUrl: String, val pageUrl: String, val nextUrl: String,
+                                  val referer: String, val origin: String, val ua: String)
                 val list = mutableListOf<EpItem>()
                 val wanted = if (season == 0) (1..(lastShow?.third ?: 1)).toList() else listOf(season)
 
@@ -412,7 +420,8 @@ class MainActivity : AppCompatActivity() {
                         val pageUrl = fields.optJSONObject("page_url")?.optString("stringValue") ?: ""
                         val nextUrl = fields.optJSONObject("next_url")?.optString("stringValue")
                             ?: fields.optJSONObject("next_page_url")?.optString("stringValue") ?: ""
-                        list.add(EpItem(sn, epNum, epTitle, streamUrl, pageUrl, nextUrl))
+                        list.add(EpItem(sn, epNum, epTitle, streamUrl, pageUrl, nextUrl,
+                            fields.str("referer"), fields.str("origin"), fields.str("ua")))
                     }
                 }
                 list.sortWith(compareBy<EpItem>({ it.season }, { it.num }))
@@ -445,7 +454,7 @@ class MainActivity : AppCompatActivity() {
                             queueIndex = same.indexOf(ep)
                             lastSeason = ep.season
                             isMovie = false
-                            playStream(ep.streamUrl, "", "", defaultUa)
+                            playStream(ep.streamUrl, ep.referer, ep.origin, ep.ua)
                         }
                     }
                     if (autoIndex in list.indices) pick(autoIndex)
@@ -763,6 +772,11 @@ class MainActivity : AppCompatActivity() {
         currentUrl = url
         homeView?.let { rootFrame.removeView(it) }
         homeView = null
+        closeWeb()
+        if (url.contains("/embed/")) {
+            openWeb(url, referer)
+            return
+        }
         playerView.visibility = View.VISIBLE
         playerView.requestFocus()
         val show = lastShow
@@ -814,6 +828,40 @@ class MainActivity : AppCompatActivity() {
             playWhenReady = true
         }
         topBar.visibility = View.GONE
+    }
+
+    // Embed page video file nahi hoti, isliye WebView mein chalti hai
+    private fun openWeb(url: String, referer: String) {
+        player?.stop()
+        playerView.hideController()
+        playerView.visibility = View.GONE
+        topBar.visibility = View.GONE
+        val host = Uri.parse(url).host
+        val web = android.webkit.WebView(this).apply {
+            setBackgroundColor(Color.BLACK)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            webChromeClient = android.webkit.WebChromeClient()
+            webViewClient = object : android.webkit.WebViewClient() {
+                // Ads ke redirect roko
+                override fun shouldOverrideUrlLoading(
+                    view: android.webkit.WebView, request: android.webkit.WebResourceRequest
+                ) = request.isForMainFrame && request.url.host != host
+            }
+        }
+        webView = web
+        rootFrame.addView(web, FrameLayout.LayoutParams(-1, -1))
+        web.requestFocus()
+        web.loadUrl(url, if (referer.isEmpty()) emptyMap() else mapOf("Referer" to referer))
+    }
+
+    private fun closeWeb() {
+        webView?.let {
+            rootFrame.removeView(it)
+            it.destroy()
+        }
+        webView = null
     }
 
     private fun startProgressWatcher() {
@@ -956,10 +1004,18 @@ class MainActivity : AppCompatActivity() {
                                     lastFirebaseUrl = url
                                     runOnUiThread {
                                         currentDialog?.dismiss()
-                                        if (title.isNotEmpty()) titleText.text = title
-                                        queueIndex = -1
-                                        nextEpisodeUrl = nextUrl
-                                        playStream(url, referer, origin, ua)
+                                        currentDialog = AlertDialog.Builder(this@MainActivity)
+                                            .setTitle("Naya link aaya")
+                                            .setMessage(title.ifEmpty { url })
+                                            .setPositiveButton("Play") { _, _ ->
+                                                titleText.text = title.ifEmpty { "Cast Link" }
+                                                isMovie = false
+                                                queueIndex = -1
+                                                nextEpisodeUrl = nextUrl
+                                                playStream(url, referer, origin, ua)
+                                            }
+                                            .setNegativeButton("Cancel", null)
+                                            .show()
                                     }
                                 }
                             }
@@ -977,7 +1033,7 @@ class MainActivity : AppCompatActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val isSeekKey = event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
             event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
-        if (homeView == null && isSeekKey && event.action == KeyEvent.ACTION_DOWN &&
+        if (webView == null && homeView == null && isSeekKey && event.action == KeyEvent.ACTION_DOWN &&
             !playerView.isControllerFullyVisible && !nextEpisodeBtn.hasFocus()) {
             return onKeyDown(event.keyCode, event)
         }
@@ -987,6 +1043,13 @@ class MainActivity : AppCompatActivity() {
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (homeView != null) {
             if (keyCode == KeyEvent.KEYCODE_BACK) { finish(); return true }
+            return super.onKeyDown(keyCode, event)
+        }
+        if (webView != null) {
+            if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_MENU) {
+                showHome()
+                return true
+            }
             return super.onKeyDown(keyCode, event)
         }
         if (keyCode == KeyEvent.KEYCODE_MENU) {
@@ -1048,6 +1111,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         isPolling = false
         cancelNextPrompt()
+        closeWeb()
         handler.removeCallbacksAndMessages(null)
         player?.let {
             if (currentUrl.isNotEmpty()) saveProgress(currentUrl, it.currentPosition)
