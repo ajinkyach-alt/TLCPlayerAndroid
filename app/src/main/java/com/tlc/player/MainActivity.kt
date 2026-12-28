@@ -627,19 +627,24 @@ class MainActivity : AppCompatActivity() {
             setParameters(
                 buildUponParameters()
                     .setPreferredAudioLanguage("hi")
-                    .setForceHighestSupportedBitrate(true)
                     .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
                     .setMaxVideoBitrate(Int.MAX_VALUE)
             )
         }
 
-        player = ExoPlayer.Builder(this)
+        player = ExoPlayer.Builder(this,
+                androidx.media3.exoplayer.DefaultRenderersFactory(this).setEnableDecoderFallback(true))
             .setTrackSelector(trackSelector)
             .build()
             .apply {
                 addListener(object : Player.Listener {
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                        Toast.makeText(this@MainActivity, "Play Error: ${error.errorCodeName}", Toast.LENGTH_LONG).show()
+                        val http = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Play Error: ${error.errorCodeName}")
+                            .setMessage("HTTP: ${http ?: "-"}\n${error.cause?.message ?: error.message}")
+                            .setPositiveButton("OK", null)
+                            .show()
                     }
 
                     override fun onPlaybackStateChanged(state: Int) {
@@ -794,13 +799,6 @@ class MainActivity : AppCompatActivity() {
 
         if (ref.isEmpty() && orig.isNotEmpty()) {
             ref = orig.trimEnd('/') + "/"
-        } else if (ref.isEmpty() && orig.isEmpty()) {
-            try {
-                val uri = Uri.parse(url)
-                val base = "${uri.scheme}://${uri.authority}/"
-                ref = base
-                orig = base.trimEnd('/')
-            } catch (_: Exception) {}
         }
 
         if (ref.isNotEmpty()) headers["Referer"] = ref
@@ -812,7 +810,10 @@ class MainActivity : AppCompatActivity() {
             .setAllowCrossProtocolRedirects(true)
 
         val mediaSource = DefaultMediaSourceFactory(dataSourceFactory)
-            .createMediaSource(MediaItem.fromUri(url))
+            .createMediaSource(MediaItem.Builder()
+                .setUri(url)
+                .apply { if (url.contains(".m3u8")) setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8) }
+                .build())
 
         val savedPos = getSavedProgress(url)
 
